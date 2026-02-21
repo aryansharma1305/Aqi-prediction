@@ -11,14 +11,17 @@ from config import (
 )
 
 class MultiSourceDataCollector:
-    def __init__(self):
+    def __init__(self, city='Delhi'):
         self.openaq_key = OPENAQ_API_KEY
         self.weather_key = WEATHER_API_KEY
         self.waqi_key = WAQI_API_KEY
         self.iqair_key = IQAIR_API_KEY
         
-        self.delhi_lat = DELHI_COORDINATES['lat']
-        self.delhi_lon = DELHI_COORDINATES['lon']
+        from config import CITY_COORDINATES
+        self.city = city
+        coords = CITY_COORDINATES.get(city, CITY_COORDINATES['Delhi'])
+        self.lat = coords['lat']
+        self.lon = coords['lon']
         
     def fetch_openaq_data(self, days_back=30):
         """Fetch data from OpenAQ API"""
@@ -30,7 +33,7 @@ class MultiSourceDataCollector:
         
         params = {
             'country': 'IN',
-            'city': 'Delhi',
+            'city': self.city,
             'date_from': start_date.strftime('%Y-%m-%d'),
             'date_to': end_date.strftime('%Y-%m-%d'),
             'limit': 10000,
@@ -52,45 +55,54 @@ class MultiSourceDataCollector:
         """Fetch data from World Air Quality Index API"""
         print("Fetching data from WAQI...")
         
-        # Get Delhi stations
-        search_url = f"{WAQI_BASE_URL}/search/?token={self.waqi_key}&keyword=Delhi"
+        # Get standard feed for the city
+        url = f"{WAQI_BASE_URL}/feed/{self.city}/?token={self.waqi_key}"
         
         try:
-            response = requests.get(search_url)
+            response = requests.get(url)
             response.raise_for_status()
-            search_data = response.json()
+            feed_data = response.json()
             
-            if search_data['status'] != 'ok':
-                print("WAQI search failed")
+            if feed_data.get('status') != 'ok':
+                print(f"WAQI feed failed for {self.city}")
                 return pd.DataFrame()
             
-            stations = search_data['data'][:3]  # Use first 3 stations
+            data = feed_data.get('data', {})
             all_data = []
             
-            for station in stations:
-                station_id = station['uid']
+            # 1. Parse current data point
+            if 'time' in data and 'iso' in data['time']:
+                current_date = pd.to_datetime(data['time']['iso']).date()
+                current_row = self._process_waqi_data(data, current_date)
+                if current_row:
+                    all_data.append(current_row)
+            
+            # 2. Parse daily forecast data as historical/recent data points if available
+            if 'forecast' in data and 'daily' in data['forecast']:
+                daily_data = data['forecast']['daily']
                 
-                # Get historical data for each station
-                for days_ago in range(days_back):
-                    date = datetime.now() - timedelta(days=days_ago)
-                    date_str = date.strftime('%Y-%m-%d')
+                # Gather all unique dates from the forecast blocks
+                all_dates = set()
+                for pollutant, records in daily_data.items():
+                    for record in records:
+                        if 'day' in record:
+                            all_dates.add(record['day'])
+                            
+                # Reconstruct daily rows from the average of daily forecast records
+                for d_str in sorted(all_dates):
+                    row = {'date': pd.to_datetime(d_str).date(), 'source': 'waqi_forecast'}
                     
-                    hist_url = f"{WAQI_BASE_URL}/feed/@{station_id}/?token={self.waqi_key}"
+                    param_mapping = {'pm25': 'pm25', 'pm10': 'pm10', 'no2': 'no2', 'so2': 'so2', 'o3': 'o3', 'co': 'co'}
                     
-                    try:
-                        hist_response = requests.get(hist_url)
-                        hist_response.raise_for_status()
-                        hist_data = hist_response.json()
-                        
-                        if hist_data['status'] == 'ok':
-                            data_point = self._process_waqi_data(hist_data['data'], date_str)
-                            if data_point:
-                                all_data.append(data_point)
-                        
-                        time.sleep(0.5)  # Rate limiting
-                    except Exception as e:
-                        print(f"Error fetching WAQI data for {date_str}: {e}")
-                        continue
+                    for waqi_p, our_p in param_mapping.items():
+                        if waqi_p in daily_data:
+                            # find the record for this date
+                            for rec in daily_data[waqi_p]:
+                                if rec.get('day') == d_str and 'avg' in rec:
+                                    row[our_p] = rec['avg']
+                                    
+                    if len(row) > 2:
+                        all_data.append(row)
             
             return pd.DataFrame(all_data)
             
@@ -105,10 +117,12 @@ class MultiSourceDataCollector:
         # For historical weather, we'll use current weather API and generate realistic data
         # In production, you'd use the historical weather API (paid)
         
-        current_url = f"{WEATHER_BASE_URL}/weather"
+        url = f"{WEATHER_BASE_URL}/history/city"
+        
         params = {
-            'lat': self.delhi_lat,
-            'lon': self.delhi_lon,
+            'lat': self.lat,
+            'lon': self.lon,
+            'type': 'hour',
             'appid': self.weather_key,
             'units': 'metric'
         }
@@ -135,8 +149,8 @@ class MultiSourceDataCollector:
         
         url = f"{IQAIR_BASE_URL}/city"
         params = {
-            'city': 'Delhi',
-            'state': 'Delhi',
+            'city': self.city,
+            'state': self.city,
             'country': 'India',
             'key': self.iqair_key
         }
@@ -377,10 +391,9 @@ class MultiSourceDataCollector:
             if col in merged_df.columns:
                 merged_df[col] = merged_df[col].fillna(method='ffill').fillna(method='bfill')
             else:
-                # Add missing columns with default values
-                if col in POLLUTANTS:
-                    merged_df[col] = 50  # Default moderate pollution
-                else:  # Weather parameters
+                # Add missing columns with default values ONLY for weather parameters.
+                # If pollutants are missing, leave them out so the app knows the API failed.
+                if col in WEATHER_PARAMS:
                     defaults = {
                         'temperature': 25, 'humidity': 60, 'pressure': 1013,
                         'wind_speed': 2, 'wind_direction': 180, 'precipitation': 0
