@@ -23,33 +23,64 @@ class MultiSourceDataCollector:
         self.lat = coords['lat']
         self.lon = coords['lon']
         
+    def _get_openaq_location_ids(self, headers):
+        """Fetch OpenAQ V3 location IDs near the configured city coordinates."""
+        coords = DELHI_COORDINATES  # default fallback
+        from config import CITY_COORDINATES
+        coords = CITY_COORDINATES.get(self.city, DELHI_COORDINATES)
+
+        lat, lon = coords['lat'], coords['lon']
+        radius_deg = 0.5  # ~50 km bounding box delta
+
+        params = {
+            'bbox': f"{lon - radius_deg},{lat - radius_deg},{lon + radius_deg},{lat + radius_deg}",
+            'limit': 100,
+        }
+        url = f"{OPENAQ_BASE_URL}/locations"
+        try:
+            resp = requests.get(url, headers=headers, params=params, timeout=15)
+            resp.raise_for_status()
+            results = resp.json().get('results', [])
+            return [loc['id'] for loc in results if 'id' in loc]
+        except Exception as e:
+            print(f"OpenAQ V3 location lookup error: {e}")
+            return []
+
     def fetch_openaq_data(self, days_back=30):
-        """Fetch data from OpenAQ API"""
-        print("Fetching data from OpenAQ...")
-        
-        url = f"{OPENAQ_BASE_URL}/measurements"
+        """Fetch data from OpenAQ API V3"""
+        print("Fetching data from OpenAQ (V3)...")
+
+        headers = {'X-API-Key': self.openaq_key}
         end_date = datetime.now()
         start_date = end_date - timedelta(days=days_back)
-        
-        params = {
-            'country': 'IN',
-            'city': self.city,
-            'date_from': start_date.strftime('%Y-%m-%d'),
-            'date_to': end_date.strftime('%Y-%m-%d'),
-            'limit': 10000,
-            'order_by': 'datetime'
-        }
-        
-        headers = {'X-API-Key': self.openaq_key}
-        
-        try:
-            response = requests.get(url, headers=headers, params=params)
-            response.raise_for_status()
-            data = response.json()
-            return self._process_openaq_data(data['results'])
-        except Exception as e:
-            print(f"OpenAQ API error: {e}")
+
+        location_ids = self._get_openaq_location_ids(headers)
+        if not location_ids:
+            print("OpenAQ V3: no locations found near city coordinates.")
             return pd.DataFrame()
+
+        all_measurements = []
+        for loc_id in location_ids[:10]:  # cap to first 10 locations to avoid rate limits
+            url = f"{OPENAQ_BASE_URL}/locations/{loc_id}/measurements"
+            params = {
+                'date_from': start_date.strftime('%Y-%m-%dT%H:%M:%SZ'),
+                'date_to': end_date.strftime('%Y-%m-%dT%H:%M:%SZ'),
+                'limit': 1000,
+            }
+            try:
+                resp = requests.get(url, headers=headers, params=params, timeout=15)
+                resp.raise_for_status()
+                results = resp.json().get('results', [])
+                all_measurements.extend(results)
+            except Exception as e:
+                print(f"OpenAQ V3 measurement fetch error for location {loc_id}: {e}")
+                continue
+
+        if not all_measurements:
+            print("OpenAQ V3: no measurements returned.")
+            return pd.DataFrame()
+
+        return self._process_openaq_data(all_measurements)
     
     def fetch_waqi_data(self, days_back=30):
         """Fetch data from World Air Quality Index API"""
@@ -172,27 +203,55 @@ class MultiSourceDataCollector:
         return pd.DataFrame()
     
     def _process_openaq_data(self, measurements):
-        """Process OpenAQ measurements"""
+        """Process OpenAQ V3 measurements into daily aggregated rows."""
         if not measurements:
             return pd.DataFrame()
-        
-        df = pd.DataFrame(measurements)
-        df['datetime'] = pd.to_datetime(df['date'].apply(lambda x: x['utc']))
+
+        records = []
+        for m in measurements:
+            try:
+                # V3 schema: parameter is a nested object, datetime is inside 'period'
+                param_name = (
+                    m.get('parameter', {}).get('name', '')
+                    if isinstance(m.get('parameter'), dict)
+                    else str(m.get('parameter', ''))
+                )
+                value = m.get('value')
+
+                # Try V3 period schema first, fall back to legacy date schema
+                period = m.get('period', {})
+                dt_utc = (
+                    (period.get('datetimeFrom') or {}).get('utc')
+                    or (m.get('date') or {}).get('utc')
+                )
+
+                if param_name and value is not None and dt_utc:
+                    records.append({
+                        'parameter': param_name.lower(),
+                        'value': float(value),
+                        'datetime': pd.to_datetime(dt_utc, utc=True),
+                    })
+            except Exception:
+                continue
+
+        if not records:
+            return pd.DataFrame()
+
+        df = pd.DataFrame(records)
         df['date_only'] = df['datetime'].dt.date
-        
-        # Pivot data
+
         processed_data = []
         for date in df['date_only'].unique():
             day_data = df[df['date_only'] == date]
             row = {'date': date, 'source': 'openaq'}
-            
+
             for pollutant in POLLUTANTS:
                 pollutant_data = day_data[day_data['parameter'] == pollutant]
                 if not pollutant_data.empty:
                     row[pollutant] = pollutant_data['value'].mean()
-            
+
             processed_data.append(row)
-        
+
         return pd.DataFrame(processed_data)
     
     def _process_waqi_data(self, data, date_str):

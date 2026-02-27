@@ -1,7 +1,4 @@
-"""
-Deep Learning and Classification Models for AQI Prediction
-Implements PyTorch LSTM for sequence forecasting and Random Forest Classifier for category prediction.
-"""
+
 
 import numpy as np
 import pandas as pd

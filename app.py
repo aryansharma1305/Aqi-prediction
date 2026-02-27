@@ -357,12 +357,11 @@ def page_data_analysis(df, city):
 
 
 # ----- Model Comparison -----
-def page_model_comparison(df, metrics, best_model):
+def page_model_comparison(df, metrics, best_model, comp):
     st.header("🤖 Model Comparison")
     st.markdown("Training and comparing **4 ML models** on the collected dataset.")
     st.markdown("---")
 
-    comp = AQIModelComparison()
     comparison_df = comp.get_comparison_df()
     
     st.subheader("📊 Performance Metrics")
@@ -375,11 +374,6 @@ def page_model_comparison(df, metrics, best_model):
                  color="Model", color_discrete_sequence=px.colors.qualitative.Bold)
     fig.update_layout(height=400, template="plotly_white", showlegend=False)
     st.plotly_chart(fig, use_container_width=True)
-    with c2:
-        fig = px.bar(comparison_df, x="Model", y="Train Time (s)", title="Training Time (seconds)",
-                     color="Model", color_discrete_sequence=px.colors.qualitative.Pastel)
-        fig.update_layout(height=350, template="plotly_white", showlegend=False)
-        st.plotly_chart(fig, use_container_width=True)
 
     # Feature importance (for tree-based best model if available)
     st.subheader("🎯 Feature Importance")
@@ -632,7 +626,7 @@ def page_about():
     - **API:** OpenAQ (air quality), OpenWeatherMap (weather)
 
     ### 🎓 Academic Context
-    **B.Tech CSE Major Project** — SRM Institute of Science and Technology
+    **B.Tech CSE Minor  Project** — SRM Institute of Science and Technology
 
     ---
     *Built with ❤️ for sustainable urban planning and public health.*
@@ -689,7 +683,7 @@ def main():
     elif page == "📊 Data Analysis":
         page_data_analysis(df, city)
     elif page == "🤖 Model Comparison":
-        page_model_comparison(df, metrics, best_model)
+        page_model_comparison(df, metrics, best_model, comp)
     elif page == "🔮 Predictions":
         page_predictions(df, predictions, pred_days, best_model)
     elif page == "🏥 Health Risk":

@@ -6,7 +6,7 @@ load_dotenv()
 
 # API Configuration - Your OpenAQ API Key (ACTIVE)
 OPENAQ_API_KEY = "4204b1deda089d2a37a43a55d0ef8501d77bfff672237a88bb0c490b19933daa"
-OPENAQ_BASE_URL = "https://api.openaq.org/v2"
+OPENAQ_BASE_URL = "https://api.openaq.org/v3"
 
 # Weather API (OpenWeatherMap - Get free key from openweathermap.org)
 WEATHER_API_KEY = "your_openweather_api_key"  # Replace with your key for enhanced data
